@@ -16,7 +16,9 @@ a native window and adds a few phone controls that work over USB (`adb`).
 - **Status at a glance.** The window subtitle shows the agent version and whether the
   phone is connected. A banner appears when something is wrong: the agent is down, the
   phone is unplugged, there is a USB or WebView problem, or the PhoneBox app is missing
-  on the phone.
+  on the phone. When the agent is down, the banner has a **Restart Agent** button. When
+  the phone is plugged in but still waiting for you to accept the "Allow USB debugging?"
+  prompt, the banner says so (detected with `adb devices -l`).
 - **Embedded settings.** The agent's own settings UI is shown in a WebView that can only
   navigate to `127.0.0.1:8765`. External links open in your default browser, and only
   when you click them.
@@ -26,8 +28,21 @@ a native window and adds a few phone controls that work over USB (`adb`).
   - reboot the phone (asks for confirmation first),
   - switch to the previous or next panel page (<kbd>Ctrl</kbd>+<kbd>Page Up</kbd> /
     <kbd>Ctrl</kbd>+<kbd>Page Down</kbd>),
-  - see the phone's battery level and temperature (it turns red at 42 °C and above).
+  - see the phone's battery level and temperature (it turns red at 42 °C and above; the
+    temperature is hidden when the phone doesn't report it).
 - **Agent controls:** restart the agent, open the agent log, open the screenshots folder.
+- **About dialog** in the main menu.
+- **Single instance.** Starting the app again focuses the window that is already open.
+
+### Keyboard shortcuts
+
+| Shortcut | Action |
+|---|---|
+| <kbd>Ctrl</kbd>+<kbd>R</kbd> or <kbd>F5</kbd> | Reload the settings UI |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd> | Wake the phone screen |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> | Take a phone screenshot |
+| <kbd>Ctrl</kbd>+<kbd>Page Up</kbd> / <kbd>Ctrl</kbd>+<kbd>Page Down</kbd> | Previous / next panel page |
+| <kbd>Ctrl</kbd>+<kbd>W</kbd> or <kbd>Ctrl</kbd>+<kbd>Q</kbd> | Close the window |
 
 ## How it connects to PhoneBox
 
@@ -46,14 +61,14 @@ things:
 | Channel | Used for |
 |---|---|
 | HTTP to the agent on `127.0.0.1:8765` | The settings UI (WebView), `GET /api/info` every 5 s (status), `GET /api/charge` every 30 s (phone battery), `POST /api/goto/prev` and `POST /api/goto/next` (panel pages) |
-| `adb -d` | Waking the screen, screenshots, rebooting, and a fallback battery reading through `dumpsys battery` |
+| `adb -d` | Waking the screen, screenshots, rebooting, and a fallback battery reading through `dumpsys battery`. Also `adb devices -l` to check the USB authorization state (for example, waiting for "Allow USB debugging?") when the agent reports the phone as disconnected |
 | `systemctl --user` | Restarting the agent, which is expected to run as the user unit `phonebox.service` |
 
 The `/api/*` endpoints are the agent's internal local API, as observed in the agent. They
 are not a documented, stable interface and may change between PhoneBox versions. If an
 endpoint is missing, the related feature hides itself or shows an error toast.
 
-`adb` is always run with `-d`, so commands only reach the single phone attached over USB
+Phone commands always run with `adb -d`, so they only reach the single phone attached over USB
 and never a network adb device or an emulator.
 
 ## Requirements
@@ -87,10 +102,10 @@ After that, start **PhoneBox** from the app menu or run `phonebox-desk`.
 To uninstall:
 
 ```sh
-rm ~/.local/bin/phonebox-desk \
-   ~/.local/share/applications/cz.jinksen.PhoneBoxDesk.desktop \
-   ~/.local/share/icons/hicolor/scalable/apps/cz.jinksen.PhoneBoxDesk.svg
+./uninstall.sh      # removes the binary, .desktop file and icon from ~/.local
 ```
+
+Screenshots in `~/Pictures/PhoneBox` are kept.
 
 ## Development
 
@@ -106,9 +121,10 @@ Code layout:
 | File | What it does |
 |---|---|
 | `src/main.rs` | The GTK/libadwaita UI: header bar, banner, WebView, actions, periodic status polling, and the `adb` / `systemctl` helpers |
-| `src/safety.rs` | Logic with no GTK dependency that handles untrusted input: the minimal HTTP client for the agent, the WebView URI allowlist, log path validation, the PNG check and `dumpsys battery` parsing. All the unit tests live here. |
+| `src/safety.rs` | Logic with no GTK dependency that handles untrusted input: the minimal HTTP client for the agent, the WebView URI allowlist, log path validation, the PNG check, parsing of `/api/info`, `/api/charge`, `adb devices` and `dumpsys battery`, and the bounded process runner (timeouts and capped output for `adb` / `systemctl`). All the unit tests live here. |
 | `data/` | The `.desktop` file and the app icon |
 | `install.sh` | Per-user install into `~/.local` |
+| `uninstall.sh` | Removes that install again (keeps screenshots) |
 
 ## Security notes
 
@@ -122,6 +138,8 @@ Code layout:
     prefix-matched);
   - browser permission requests (camera, microphone, location, notifications) are denied;
   - external links open only when you click them.
+- `adb` and `systemctl` commands run with a timeout and their output is capped, so a
+  hung or chatty command can't block or flood the app.
 - The WebView shows whatever is listening on port 8765. That can't be fully solved on the
   client side without authentication in the agent itself.
 

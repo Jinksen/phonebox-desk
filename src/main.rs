@@ -9,33 +9,43 @@
 //! This app is purely a **client** of both and never listens on the network:
 //!
 //! - **Header bar:** agent version and phone connection, from `GET /api/info` every 5 s.
-//!   Battery and temperature come from `GET /api/charge`, with `adb dumpsys battery` as a
-//!   fallback, every 30 s.
-//! - **Banner:** shown when something is wrong (agent down, phone unplugged, a USB or
-//!   WebView problem reported by the agent, PhoneBox app missing on the phone).
-//! - **WebView:** the agent's own settings UI, locked to `127.0.0.1:8765`.
-//! - **Buttons and menu:**
-//!   - wake, screenshot or reboot the phone (`adb -d`),
-//!   - switch panel pages (`POST /api/goto/{prev,next}`),
+//!   Battery (and temperature, when known) come from `GET /api/charge`, with
+//!   `adb dumpsys battery` as a fallback, every 30 s. A poll is skipped while the previous
+//!   one is still running.
+//! - **Banner:** shown when something is wrong (agent down, with a *Restart Agent* button;
+//!   phone unplugged, unauthorized or offline in `adb devices -l`; a USB or WebView problem
+//!   reported by the agent; PhoneBox app missing on the phone).
+//! - **WebView:** the agent's own settings UI, locked to `127.0.0.1:8765`. It is reloaded
+//!   once the agent answers again after being down or restarted.
+//! - **Buttons, menu and shortcuts** (all app actions):
+//!   - reload the settings (Ctrl+R, F5),
+//!   - wake the phone (Ctrl+Shift+W), take a screenshot (Ctrl+Shift+S) or reboot it
+//!     (`adb -d`),
+//!   - switch panel pages (Ctrl+Page Up/Down, `POST /api/goto/{prev,next}`),
 //!   - restart the agent (`systemctl --user`),
-//!   - open the agent log or the screenshots folder.
+//!   - open the agent log or the screenshots folder, show the About dialog.
+//!
+//! Every external command runs with a timeout and an output cap. Only one window exists:
+//! activating the app again presents it.
 //!
 //! Everything that parses untrusted input (agent responses, adb output) lives in
 //! [`safety`], which has no GTK dependency and holds the unit tests.
 
 mod safety;
 
+use std::cell::Cell;
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::Command;
+use std::rc::Rc;
+use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::gio;
 use webkit::prelude::*;
 
 use safety::{
-    PhoneBattery, SETTINGS_URL, http_get_local, http_post_local, is_agent_uri, looks_like_png, parse_dumpsys_battery,
-    safe_log_path,
+    PhoneBattery, SETTINGS_URL, Status, UsbState, http_get_local, http_post_local, is_agent_uri, looks_like_png,
+    parse_adb_devices, parse_charge, parse_dumpsys_battery, parse_info, run_bounded, safe_log_path,
 };
 
 const APP_ID: &str = "cz.jinksen.PhoneBoxDesk";
@@ -48,6 +58,17 @@ const HOT_PHONE_C: f32 = 42.0;
 /// Where the agent writes its log when `/api/info` doesn't report a (valid) `logPath`.
 const DEFAULT_LOG: &str = ".local/share/PhoneBox/agent.log";
 
+/// Timeout for ordinary `adb` commands.
+const ADB_TIMEOUT: Duration = Duration::from_secs(10);
+/// Timeout for `adb exec-out screencap -p`, which transfers a whole PNG.
+const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(20);
+/// Largest screenshot accepted from the phone.
+const MAX_SCREENSHOT: usize = 64 * 1024 * 1024;
+/// Timeout for `systemctl --user restart` (it waits for the unit to stop and start).
+const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(60);
+/// Cap on the stdout of text commands (`adb shell …`, `adb devices`, `systemctl`).
+const MAX_TEXT_OUTPUT: usize = 1024 * 1024;
+
 fn main() -> glib::ExitCode {
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_activate(build_ui);
@@ -57,65 +78,31 @@ fn main() -> glib::ExitCode {
 // ================================================================== PhoneBox agent API
 //
 // The agent's local HTTP API on 127.0.0.1:8765, as observed in the agent. It is not a
-// documented, stable interface, so every field is optional and parsed defensively.
+// documented, stable interface, so it is parsed defensively in `safety`.
 
-/// Agent and phone state, derived from `GET /api/info`.
-#[derive(Debug, Clone)]
-enum Status {
-    /// No (valid) answer on 127.0.0.1:8765: the agent isn't running or is unreachable.
-    AgentDown,
-    Up {
-        /// Agent version (`version`).
-        version: String,
-        /// Whether the phone is connected to the agent (`connected`).
-        connected: bool,
-        /// How the phone is connected, e.g. "USB" (`via`).
-        via: String,
-        /// First problem the agent reports (`usbProblem`, `webviewProblem`, `appMissing`).
-        problem: Option<String>,
-        /// Path of the agent's log file (`logPath`). Untrusted, see `safe_log_path`.
-        log_path: Option<String>,
-    },
-}
-
-/// Polls `GET /api/info`. Blocking; call it from `gio::spawn_blocking`.
+/// Polls `GET /api/info`. When the agent is up but has no phone, also asks `adb devices -l`
+/// why, so the banner can say what to do. Blocking; call it from `gio::spawn_blocking`.
 fn fetch_status() -> Status {
-    let Some(body) = http_get_local("/api/info") else {
-        return Status::AgentDown;
-    };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) else {
-        return Status::AgentDown;
-    };
-    let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_owned);
-    let problem = ["usbProblem", "webviewProblem"].iter().find_map(|k| s(k)).or_else(|| {
-        v.get("appMissing")
-            .and_then(|a| a.as_array())
-            .filter(|a| !a.is_empty())
-            .map(|_| "The PhoneBox app is missing on the phone".to_owned())
-    });
-    Status::Up {
-        version: s("version").unwrap_or_else(|| "?".into()),
-        connected: v.get("connected").and_then(|x| x.as_bool()).unwrap_or(false),
-        via: s("via").unwrap_or_default(),
-        problem,
-        log_path: s("logPath"),
+    let mut st = http_get_local("/api/info")
+        .map(|b| parse_info(&b))
+        .unwrap_or(Status::AgentDown);
+    if let Status::Up {
+        connected: false, usb, ..
+    } = &mut st
+        // Not through `adb()`: `devices` only lists, it never talks to a device, and
+        // `parse_adb_devices` keeps only USB-attached entries anyway.
+        && let Ok(out) = run("adb", &["devices", "-l"], ADB_TIMEOUT)
+    {
+        *usb = Some(parse_adb_devices(&out));
     }
+    st
 }
 
 /// Phone battery state. The agent's `GET /api/charge` is preferred, because the phone
 /// reports it itself. `adb dumpsys battery` is only a fallback. Blocking.
 fn fetch_battery() -> Option<PhoneBattery> {
-    if let Some(body) = http_get_local("/api/charge")
-        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&body)
-        && let Some(phone) = v.get("phone")
-        && let Some(level) = phone.get("level").and_then(|x| x.as_u64()).map(|n| n.min(100) as u8)
-    {
-        let temp_c = phone
-            .get("temp")
-            .and_then(|x| x.as_f64().or_else(|| x.as_i64().map(|i| i as f64)))
-            .unwrap_or(0.0) as f32;
-        let plugged = phone.get("plugged").and_then(|x| x.as_bool()).unwrap_or(false);
-        return Some(PhoneBattery { level, temp_c, plugged });
+    if let Some(b) = http_get_local("/api/charge").and_then(|b| parse_charge(&b)) {
+        return Some(b);
     }
     let out = adb(&["exec-out", "dumpsys", "battery"]).ok()?;
     parse_dumpsys_battery(&out)
@@ -136,25 +123,28 @@ fn goto_page(step: &str) -> Result<(), String> {
 
 // ================================================================== system commands
 //
-// External programs are run directly (no shell) with fixed arguments: `adb` for the phone
-// and `systemctl --user` for the agent service. All of these block, so call them from
-// `gio::spawn_blocking`.
+// External programs are run directly (no shell) with fixed arguments, a timeout and an
+// output cap (`safety::run_bounded`): `adb` for the phone and `systemctl --user` for the
+// agent service. All of these block, so call them from `gio::spawn_blocking`.
 
-/// Runs a command and returns its trimmed stdout on success, or its stderr on failure.
-fn run(cmd: &str, args: &[&str]) -> Result<String, String> {
-    match Command::new(cmd).args(args).output() {
-        Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).trim().to_owned()),
-        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_owned()),
-        Err(e) => Err(format!("{cmd}: {e}")),
-    }
+/// Runs a text command and returns its trimmed stdout on success, or an error message
+/// (stderr, timeout, oversized output) on failure.
+fn run(cmd: &str, args: &[&str], timeout: Duration) -> Result<String, String> {
+    run_bounded(cmd, args, timeout, MAX_TEXT_OUTPUT).map(|o| String::from_utf8_lossy(&o).trim().to_owned())
 }
 
-/// Runs `adb`, always with `-d`, so only the single device attached over USB is targeted.
-/// Without it, a command such as `reboot` could reach a network adb device or an emulator.
-fn adb(args: &[&str]) -> Result<String, String> {
+/// Runs `adb` with `-d` prepended, so only the single device attached over USB is targeted,
+/// and returns raw stdout. Without `-d`, a command such as `reboot` could reach a network
+/// adb device or an emulator. This is the only place that adds `-d`.
+fn adb_raw(args: &[&str], timeout: Duration, max_stdout: usize) -> Result<Vec<u8>, String> {
     let mut all = vec!["-d"];
     all.extend_from_slice(args);
-    run("adb", &all)
+    run_bounded("adb", &all, timeout, max_stdout)
+}
+
+/// Runs a text `adb -d` command (see [`adb_raw`]) and returns its trimmed stdout.
+fn adb(args: &[&str]) -> Result<String, String> {
+    adb_raw(args, ADB_TIMEOUT, MAX_TEXT_OUTPUT).map(|o| String::from_utf8_lossy(&o).trim().to_owned())
 }
 
 /// `~/Pictures/PhoneBox` (localized XDG Pictures dir), falling back to `~/PhoneBox`.
@@ -167,17 +157,9 @@ fn screenshots_dir() -> PathBuf {
 /// Takes a screenshot of the phone (`adb -d exec-out screencap -p`) and saves it as
 /// `panel_<timestamp>.png` in [`screenshots_dir`]. Returns the saved path.
 fn phone_screenshot() -> Result<PathBuf, String> {
-    let out = Command::new("adb")
-        .args(["-d", "exec-out", "screencap", "-p"])
-        .output()
-        .map_err(|e| format!("adb: {e}"))?;
-    if !out.status.success() || !looks_like_png(&out.stdout) {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-        return Err(if err.is_empty() {
-            "output is not a PNG".into()
-        } else {
-            err
-        });
+    let png = adb_raw(&["exec-out", "screencap", "-p"], SCREENSHOT_TIMEOUT, MAX_SCREENSHOT)?;
+    if !looks_like_png(&png) {
+        return Err("output is not a PNG".into());
     }
     let dir = screenshots_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -196,7 +178,7 @@ fn phone_screenshot() -> Result<PathBuf, String> {
         let path = dir.join(name);
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut f) => {
-                f.write_all(&out.stdout).map_err(|e| e.to_string())?;
+                f.write_all(&png).map_err(|e| e.to_string())?;
                 return Ok(path);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -214,8 +196,14 @@ fn open_path(path: &str) {
 
 // ================================================================== UI
 
-/// Builds the main window, wires up all actions and starts the periodic polling.
+/// Builds the main window, wires up all actions and starts the periodic polling. If the
+/// window already exists (the app was activated again), it is only presented.
 fn build_ui(app: &adw::Application) {
+    if let Some(w) = app.active_window() {
+        w.present();
+        return;
+    }
+
     // ---------------------------------------------------------------- widgets
 
     let toasts = adw::ToastOverlay::new();
@@ -224,28 +212,43 @@ fn build_ui(app: &adw::Application) {
     let header = adw::HeaderBar::new();
     header.set_title_widget(Some(&title));
 
-    // Left side of the header bar: quick actions.
-    let reload_btn = icon_button("view-refresh-symbolic", "Reload settings");
-    let wake_btn = icon_button("display-brightness-symbolic", "Wake the phone");
-    let shot_btn = icon_button(
-        "camera-photo-symbolic",
-        "Take a phone screenshot (saved to Pictures/PhoneBox)",
-    );
-    // The page buttons trigger the same app actions as Ctrl+Page Up / Page Down.
-    let prev_btn = icon_button("go-previous-symbolic", "Previous panel page (Ctrl+Page Up)");
-    prev_btn.set_action_name(Some("app.page-prev"));
-    let next_btn = icon_button("go-next-symbolic", "Next panel page (Ctrl+Page Down)");
-    next_btn.set_action_name(Some("app.page-next"));
-    for b in [&reload_btn, &wake_btn, &shot_btn, &prev_btn, &next_btn] {
-        header.pack_start(b);
+    // Left side of the header bar: quick actions, all backed by app actions (see below).
+    let buttons = [
+        ("view-refresh-symbolic", "Reload settings (Ctrl+R)", "app.reload"),
+        (
+            "display-brightness-symbolic",
+            "Wake the phone (Ctrl+Shift+W)",
+            "app.wake",
+        ),
+        (
+            "camera-photo-symbolic",
+            "Take a phone screenshot, saved to Pictures/PhoneBox (Ctrl+Shift+S)",
+            "app.screenshot",
+        ),
+        (
+            "go-previous-symbolic",
+            "Previous panel page (Ctrl+Page Up)",
+            "app.page-prev",
+        ),
+        ("go-next-symbolic", "Next panel page (Ctrl+Page Down)", "app.page-next"),
+    ];
+    for (icon, tooltip, action) in buttons {
+        let b = icon_button(icon, tooltip);
+        b.set_action_name(Some(action));
+        header.pack_start(&b);
     }
 
     // Right side: the main menu (pack_end: the first packed item is the rightmost).
+    let actions_section = gio::Menu::new();
+    actions_section.append(Some("Restart Agent"), Some("app.restart-agent"));
+    actions_section.append(Some("Reboot Phone"), Some("app.reboot-phone"));
+    actions_section.append(Some("Open Agent Log"), Some("app.open-log"));
+    actions_section.append(Some("Open Screenshots Folder"), Some("app.open-shots"));
+    let about_section = gio::Menu::new();
+    about_section.append(Some("About PhoneBox Desk"), Some("app.about"));
     let menu = gio::Menu::new();
-    menu.append(Some("Restart Agent"), Some("app.restart-agent"));
-    menu.append(Some("Reboot Phone"), Some("app.reboot-phone"));
-    menu.append(Some("Open Agent Log"), Some("app.open-log"));
-    menu.append(Some("Open Screenshots Folder"), Some("app.open-shots"));
+    menu.append_section(None, &actions_section);
+    menu.append_section(None, &about_section);
     let menu_btn = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
         .menu_model(&menu)
@@ -261,8 +264,10 @@ fn build_ui(app: &adw::Application) {
         .build();
     header.pack_end(&batt_label);
 
-    // Warning banner for problems (agent down, phone missing, …).
+    // Warning banner for problems (agent down, phone missing, …). Its button (only shown
+    // while a button label is set, i.e. when the agent is down) restarts the agent.
     let banner = adw::Banner::new("");
+    banner.set_action_name(Some("app.restart-agent"));
     banner.set_revealed(false);
 
     // The agent's own settings UI, locked to 127.0.0.1:8765.
@@ -293,23 +298,66 @@ fn build_ui(app: &adw::Application) {
         .content(&view)
         .build();
 
-    // ---------------------------------------------------------------- buttons
+    // ---------------------------------------------------------------- status polling
 
+    // Agent status → title and banner. While the agent is down (or after a restart), the
+    // WebView is marked for reload, and it is reloaded as soon as the agent answers again.
+    let needs_reload = Rc::new(Cell::new(false));
+    let refresh: Rc<dyn Fn()> = {
+        let (title, banner, web, needs_reload) = (title.clone(), banner.clone(), web.clone(), needs_reload.clone());
+        let busy = Rc::new(Cell::new(false));
+        Rc::new(move || {
+            // Skip this tick if the previous fetch hasn't finished yet.
+            if busy.replace(true) {
+                return;
+            }
+            let (title, banner, web, needs_reload, busy) = (
+                title.clone(),
+                banner.clone(),
+                web.clone(),
+                needs_reload.clone(),
+                busy.clone(),
+            );
+            glib::spawn_future_local(async move {
+                let st = gio::spawn_blocking(fetch_status).await.unwrap_or(Status::AgentDown);
+                busy.set(false);
+                apply_status(&st, &title, &banner);
+                if matches!(st, Status::AgentDown) {
+                    needs_reload.set(true);
+                } else if needs_reload.replace(false) {
+                    web.load_uri(SETTINGS_URL);
+                }
+            });
+        })
+    };
+
+    // ---------------------------------------------------------------- app actions
+
+    // Reload the agent's settings page.
+    let reload = gio::SimpleAction::new("reload", None);
     {
         let web = web.clone();
-        reload_btn.connect_clicked(move |_| web.load_uri(SETTINGS_URL));
+        reload.connect_activate(move |_, _| web.load_uri(SETTINGS_URL));
     }
+    app.add_action(&reload);
+
+    // Wake the phone's screen.
+    let wake = gio::SimpleAction::new("wake", None);
     {
         let toasts = toasts.clone();
-        wake_btn.connect_clicked(move |_| {
+        wake.connect_activate(move |_, _| {
             run_async(toasts.clone(), || {
                 adb(&["shell", "input", "keyevent", "KEYCODE_WAKEUP"]).map(|_| "Phone woken up".into())
             })
         });
     }
+    app.add_action(&wake);
+
+    // Take a phone screenshot; the toast offers to open it.
+    let screenshot = gio::SimpleAction::new("screenshot", None);
     {
         let toasts = toasts.clone();
-        shot_btn.connect_clicked(move |_| {
+        screenshot.connect_activate(move |_, _| {
             let toasts = toasts.clone();
             glib::spawn_future_local(async move {
                 match gio::spawn_blocking(phone_screenshot).await {
@@ -329,8 +377,7 @@ fn build_ui(app: &adw::Application) {
             });
         });
     }
-
-    // ---------------------------------------------------------------- app actions
+    app.add_action(&screenshot);
 
     // Panel pages: used by the header buttons and the keyboard shortcuts.
     for (name, step) in [("page-prev", "prev"), ("page-next", "next")] {
@@ -347,18 +394,29 @@ fn build_ui(app: &adw::Application) {
         app.add_action(&action);
     }
 
-    // Restart the agent's systemd user unit, then reload the settings once it is back up.
+    // Restart the agent's systemd user unit. On success, mark the WebView for reload and
+    // check the status shortly after, so the settings page comes back as soon as the agent
+    // answers (even if no poll ever saw it down).
     let restart_agent = gio::SimpleAction::new("restart-agent", None);
     {
-        let (toasts, web) = (toasts.clone(), web.clone());
+        let (toasts, needs_reload, refresh) = (toasts.clone(), needs_reload.clone(), refresh.clone());
         restart_agent.connect_activate(move |_, _| {
-            let web = web.clone();
+            let (needs_reload, refresh) = (needs_reload.clone(), refresh.clone());
             run_async_then(
                 toasts.clone(),
-                || run("systemctl", &["--user", "restart", "phonebox.service"]).map(|_| "Agent restarted".into()),
+                || {
+                    run(
+                        "systemctl",
+                        &["--user", "restart", "phonebox.service"],
+                        SYSTEMCTL_TIMEOUT,
+                    )
+                    .map(|_| "Agent restarted".into())
+                },
                 move || {
-                    let web = web.clone();
-                    glib::timeout_add_seconds_local_once(3, move || web.load_uri(SETTINGS_URL));
+                    needs_reload.set(true);
+                    glib::timeout_add_seconds_local_once(1, move || {
+                        refresh();
+                    });
                 },
             )
         });
@@ -397,8 +455,8 @@ fn build_ui(app: &adw::Application) {
         glib::spawn_future_local(async {
             let path = gio::spawn_blocking(|| {
                 let home = glib::home_dir();
-                let reported = match fetch_status() {
-                    Status::Up { log_path: Some(p), .. } => safe_log_path(&p, &home),
+                let reported = match http_get_local("/api/info").map(|b| parse_info(&b)) {
+                    Some(Status::Up { log_path: Some(p), .. }) => safe_log_path(&p, &home),
                     _ => None,
                 };
                 reported.unwrap_or_else(|| home.join(DEFAULT_LOG))
@@ -419,30 +477,37 @@ fn build_ui(app: &adw::Application) {
     });
     app.add_action(&open_shots);
 
+    let about = gio::SimpleAction::new("about", None);
+    {
+        let window = window.clone();
+        about.connect_activate(move |_, _| {
+            let dlg = adw::AboutDialog::builder()
+                .application_name("PhoneBox Desk")
+                .application_icon(APP_ID)
+                .version(env!("CARGO_PKG_VERSION"))
+                .developer_name("jinksen")
+                .license_type(gtk::License::MitX11)
+                .comments("A native GNOME window for the PhoneBox desk panel. Not affiliated with PhoneBox.")
+                .build();
+            // "Name URL": libadwaita shows the name as a link to the URL.
+            dlg.add_acknowledgement_section(
+                Some("Built for"),
+                &["PhoneBox by ersinkoc https://github.com/ersinkoc/phonebox"],
+            );
+            dlg.present(Some(&window));
+        });
+    }
+    app.add_action(&about);
+
     app.set_accels_for_action("window.close", &["<Ctrl>w", "<Ctrl>q"]);
+    app.set_accels_for_action("app.reload", &["<Ctrl>r", "F5"]);
+    app.set_accels_for_action("app.wake", &["<Ctrl><Shift>w"]);
+    app.set_accels_for_action("app.screenshot", &["<Ctrl><Shift>s"]);
     app.set_accels_for_action("app.page-prev", &["<Ctrl>Page_Up"]);
     app.set_accels_for_action("app.page-next", &["<Ctrl>Page_Down"]);
 
-    // ---------------------------------------------------------------- polling
+    // ---------------------------------------------------------------- timers
 
-    // Agent status → title and banner. When the agent comes back up after being down,
-    // reload the WebView so the settings page reappears.
-    let refresh = {
-        let (title, banner, web) = (title.clone(), banner.clone(), web.clone());
-        let was_down = std::rc::Rc::new(std::cell::Cell::new(false));
-        move || {
-            let (title, banner, web, was_down) = (title.clone(), banner.clone(), web.clone(), was_down.clone());
-            glib::spawn_future_local(async move {
-                let st = gio::spawn_blocking(fetch_status).await.unwrap_or(Status::AgentDown);
-                apply_status(&st, &title, &banner);
-                let down = matches!(st, Status::AgentDown);
-                if was_down.get() && !down {
-                    web.load_uri(SETTINGS_URL);
-                }
-                was_down.set(down);
-            });
-        }
-    };
     refresh();
     glib::timeout_add_seconds_local(STATUS_INTERVAL_S, move || {
         refresh();
@@ -452,10 +517,16 @@ fn build_ui(app: &adw::Application) {
     // Phone battery and temperature → header label.
     let refresh_batt = {
         let batt_label = batt_label.clone();
+        let busy = Rc::new(Cell::new(false));
         move || {
-            let batt_label = batt_label.clone();
+            // Skip this tick if the previous fetch (possibly a slow adb call) is still running.
+            if busy.replace(true) {
+                return;
+            }
+            let (batt_label, busy) = (batt_label.clone(), busy.clone());
             glib::spawn_future_local(async move {
                 let batt = gio::spawn_blocking(fetch_battery).await.ok().flatten();
+                busy.set(false);
                 apply_battery(batt.as_ref(), &batt_label);
             });
         }
@@ -474,7 +545,8 @@ fn apply_status(st: &Status, title: &adw::WindowTitle, banner: &adw::Banner) {
     match st {
         Status::AgentDown => {
             title.set_subtitle("agent not running");
-            banner.set_title("The PhoneBox agent is not responding on 127.0.0.1:8765. Try Menu › Restart Agent.");
+            banner.set_title("The PhoneBox agent is not responding on 127.0.0.1:8765.");
+            banner.set_button_label(Some("Restart Agent"));
             banner.set_revealed(true);
         }
         Status::Up {
@@ -482,8 +554,10 @@ fn apply_status(st: &Status, title: &adw::WindowTitle, banner: &adw::Banner) {
             connected,
             via,
             problem,
+            usb,
             ..
         } => {
+            banner.set_button_label(None);
             let phone = if *connected {
                 format!("phone connected via {via}")
             } else {
@@ -496,7 +570,16 @@ fn apply_status(st: &Status, title: &adw::WindowTitle, banner: &adw::Banner) {
                     banner.set_revealed(true);
                 }
                 None if !connected => {
-                    banner.set_title("The phone is not connected. Check the cable and USB debugging.");
+                    banner.set_title(match usb {
+                        Some(UsbState::Unauthorized) => {
+                            "Allow USB debugging on the phone: confirm the prompt on its screen."
+                        }
+                        Some(UsbState::Offline) => "The phone is offline in adb. Replug the cable or restart adb.",
+                        Some(UsbState::Ready) => {
+                            "The phone is visible to adb, but the agent has not connected to it yet."
+                        }
+                        _ => "The phone is not connected. Check the cable and USB debugging.",
+                    });
                     banner.set_revealed(true);
                 }
                 None => banner.set_revealed(false),
@@ -505,27 +588,30 @@ fn apply_status(st: &Status, title: &adw::WindowTitle, banner: &adw::Banner) {
     }
 }
 
-/// Shows the phone battery level and temperature in the header (red when the phone is hot).
+/// Shows the phone battery level (and temperature, if known) in the header, red when the
+/// phone is hot.
 fn apply_battery(batt: Option<&PhoneBattery>, label: &gtk::Label) {
     let Some(b) = batt else {
         label.set_visible(false);
         return;
     };
     let plug = if b.plugged { " · charging" } else { "" };
-    let hot = b.temp_c >= HOT_PHONE_C;
-    label.set_text(&format!("{} % · {:.1} °C", b.level, b.temp_c));
-    label.set_tooltip_text(Some(&format!(
-        "Phone battery: {} %{}\nTemperature: {:.1} °C{}",
-        b.level,
-        plug,
-        b.temp_c,
-        if hot { "\nWarning: the phone is hot." } else { "" }
-    )));
+    let hot = b.temp_c.is_some_and(|t| t >= HOT_PHONE_C);
+    let mut tooltip = format!("Phone battery: {} %{plug}", b.level);
+    match b.temp_c {
+        Some(t) => {
+            label.set_text(&format!("{} % · {t:.1} °C", b.level));
+            tooltip.push_str(&format!("\nTemperature: {t:.1} °C"));
+        }
+        None => label.set_text(&format!("{} %", b.level)),
+    }
     if hot {
+        tooltip.push_str("\nWarning: the phone is hot.");
         label.add_css_class("error");
     } else {
         label.remove_css_class("error");
     }
+    label.set_tooltip_text(Some(&tooltip));
     label.set_visible(true);
 }
 
