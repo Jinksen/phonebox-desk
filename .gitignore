@@ -1,0 +1,16 @@
+# Build output
+/target
+
+# Editor / IDE settings (personal)
+/.idea/
+*.iml
+.vscode/
+
+# AI tool settings (personal permissions, MCP configs that may hold secrets)
+/.claude/
+/.cursor/
+CLAUDE.local.md
+
+# OS clutter
+.DS_Store
+*~

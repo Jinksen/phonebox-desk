@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=PhoneBox
+GenericName=Desk Panel Manager
+GenericName[cs]=Správa telefonního panelu
+Comment=PhoneBox settings and USB phone control
+Comment[cs]=Nastavení PhoneBoxu a ovládání telefonu na USB
+Exec=phonebox-desk
+Icon=cz.jinksen.PhoneBoxDesk
+Terminal=false
+Categories=Utility;GTK;
+Keywords=phonebox;panel;phone;adb;telefon;
+StartupWMClass=cz.jinksen.PhoneBoxDesk
