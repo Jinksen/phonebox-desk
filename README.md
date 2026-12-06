@@ -98,10 +98,18 @@ On Debian or Ubuntu, the matching packages are `libgtk-4-dev`, `libadwaita-1-dev
 
 After that, start **PhoneBox** from the app menu or run `phonebox-desk`.
 
+Optional flags (they can be combined):
+
+| Flag | Effect |
+|---|---|
+| `--autostart` | Also copies the `.desktop` file to `~/.config/autostart`, so the app opens at login |
+| `--with-companion` | Also runs `companion/install.sh` (see [Companion services](#companion-services)) |
+
 To uninstall:
 
 ```sh
-./uninstall.sh      # removes the binary, .desktop file and icon from ~/.local
+./uninstall.sh      # removes the binary, .desktop file, autostart entry and icon from ~/.local
+./uninstall.sh --with-companion   # the same, plus the companion services
 ```
 
 Screenshots in `~/Pictures/PhoneBox` are kept.
@@ -124,8 +132,8 @@ PhoneBox Desk is open, and the app works without them.
 Install or remove them (per user, no root needed; the units are enabled and started):
 
 ```sh
-./companion/install.sh
-./companion/uninstall.sh
+./companion/install.sh      # or ./install.sh --with-companion
+./companion/uninstall.sh    # or ./uninstall.sh --with-companion
 phonebox-notify-bridge --ensure-page   # once, to add the notification page
 phonebox-power-sync status             # check everything
 ```
@@ -179,7 +187,7 @@ Code layout:
 | `src/main.rs` | The GTK/libadwaita UI: header bar, banner, WebView, actions, periodic status polling, and the `adb` / `systemctl` helpers |
 | `src/safety.rs` | Logic with no GTK dependency that handles untrusted input: the minimal HTTP client for the agent, the WebView URI allowlist, log path validation, the PNG check, parsing of `/api/info`, `/api/charge`, `adb devices` and `dumpsys battery`, and the bounded process runner (timeouts and capped output for `adb` / `systemctl`). All the unit tests live here. |
 | `data/` | The `.desktop` file and the app icon |
-| `install.sh` | Per-user install into `~/.local` |
+| `install.sh` | Per-user install into `~/.local` (optional `--autostart`, `--with-companion`) |
 | `uninstall.sh` | Removes that install again (keeps screenshots) |
 | `companion/` | Optional Python helper scripts, the notification card and systemd user units, with their own `install.sh` / `uninstall.sh` (see [Companion services](#companion-services)) |
 

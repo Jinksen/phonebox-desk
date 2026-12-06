@@ -20,7 +20,7 @@ the agent's local API and runs a few `adb -d` commands.
   `/api/charge`, `adb devices` and `dumpsys battery`, the bounded process runner `run_bounded`),
   plus all unit tests.
 - `data/`: the `.desktop` file and icon. `install.sh` / `uninstall.sh`: per-user install into
-  and removal from `~/.local`.
+  and removal from `~/.local` (flags `--autostart`, `--with-companion`).
 - `companion/`: optional helpers in Python and shell, outside the Rust app: `bin/phonebox-power-sync`
   (phone screen off on PC shutdown, wake and open the panel after login), `bin/phonebox-notify-bridge`
   (desktop notifications → agent), `share/notify-card.html` (the card page), `systemd/` (three user
