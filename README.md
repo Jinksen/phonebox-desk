@@ -142,11 +142,11 @@ The first install starts the boot unit right away, so it wakes the phone and ope
 panel once. Reinstalling restarts the two long-running units but not the boot unit.
 
 **Why the screen is turned off instead of the phone.** The panel phone is a Samsung Galaxy
-J5. After a hard power-off it does not power itself back on when USB power returns, it
-only shows the charging screen, and `adb` is not available in that off-charging mode. So
-nothing on the PC could switch it back on. On PC shutdown the phone therefore only turns
-its screen off, and after the next login it is woken and the panel is opened again.
-`phonebox-power-sync shutdown --hard` is there if your phone does boot on USB power.
+J5. After a hard power-off (`reboot -p`) it does not power itself back on, and without
+root there is no reliable way to boot it from USB. So the default is a soft off: on PC
+shutdown the phone only turns its screen off, and after the next login it is woken and the
+panel is opened again. This soft off is the tested path. `phonebox-power-sync shutdown
+--hard` is there if your phone can be powered back on some other way.
 
 **"On PC start" means after login.** These are user units, so they start with your
 session, not at boot. With automatic login (for example GDM auto-login) the whole chain
