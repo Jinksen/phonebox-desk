@@ -1,0 +1,17 @@
+[Unit]
+Description=Turn the PhoneBox phone screen off when this PC shuts down or reboots
+Documentation=https://github.com/Jinksen/phonebox-desk#companion-services
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/phonebox-power-sync watch
+Restart=always
+RestartSec=2
+Environment=PYTHONUNBUFFERED=1
+# No ExecStop: that also runs on logout, and Fedora's user manager is often
+# killed before ExecStop finishes on poweroff. The process holds a logind
+# shutdown delay lock and reacts to PrepareForShutdown (not sleep).
+
+[Install]
+WantedBy=graphical-session.target default.target

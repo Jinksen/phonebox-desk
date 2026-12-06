@@ -14,3 +14,6 @@ CLAUDE.local.md
 # OS clutter
 .DS_Store
 *~
+
+# Python bytecode (companion scripts)
+__pycache__/

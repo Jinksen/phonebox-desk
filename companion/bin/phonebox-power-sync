@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""Power-sync the USB PhoneBox phone with this PC.
+
+shutdown  Soft off: turn the phone screen off (KEYCODE_SLEEP), the phone stays on.
+          `--hard` powers it off with `adb -d shell reboot -p` instead (4s).
+          A Galaxy J5 does not power itself back on after a hard off, so soft
+          is the default: boot can then always wake it. No device → exit 0.
+boot      Wait for the USB phone, wake it, and open the desk panel.
+status    Device, agent, and unit state. Does not change the phone.
+watch     Hold a logind shutdown delay lock and run shutdown on PrepareForShutdown.
+
+USB only (`adb -d`). Never `adb reverse`, never Wi-Fi/Bluetooth, no new sockets.
+Hard power-off runs only for `shutdown --hard` without `--dry-run`.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import time
+
+ADB = "/usr/bin/adb"
+# logind's default InhibitDelayMaxUSec is 5s. Leave 1s to release the lock.
+SHUTDOWN_TIMEOUT_S = 4
+# How long boot keeps looking after login. The oneshot unit's TimeoutStartSec is higher.
+BOOT_TOTAL_S = 120
+# First gap with no phone before the desktop reminder. Then keep waiting.
+BOOT_REMIND_AFTER_S = 15
+BOOT_SLICE_S = 5
+PANEL = "net.oxog.phonebox.deskpanel/.MainActivity"
+AGENT = "http://127.0.0.1:8765/api/info"
+
+
+def usb_state() -> str:
+    """Return device, absent, timeout, or missing. `adb -d` is the USB device only."""
+    if not os.path.exists(ADB):
+        return "missing"
+    try:
+        proc = subprocess.run(
+            [ADB, "-d", "get-state"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except subprocess.TimeoutExpired:
+        return "timeout"
+    if proc.returncode == 0 and proc.stdout.strip() == "device":
+        return "device"
+    return "absent"
+
+
+SOFT_OFF = ["shell", "input", "keyevent", "KEYCODE_SLEEP"]
+HARD_OFF = ["shell", "reboot", "-p"]
+
+
+def cmd_shutdown(dry_run: bool, hard: bool = False) -> int:
+    state = usb_state()
+    if dry_run:
+        print(f"dry-run: device={state}")
+        print(f"dry-run: {ADB} -d {' '.join(HARD_OFF if hard else SOFT_OFF)}")
+        print(f"dry-run: timeout {SHUTDOWN_TIMEOUT_S}s")
+        print("dry-run: phone was not changed")
+        return 0
+    if state != "device":
+        print(f"shutdown: no usb device ({state}), nothing to do")
+        return 0
+    if not hard:
+        try:
+            proc = subprocess.run(
+                [ADB, "-d", *SOFT_OFF],
+                capture_output=True,
+                text=True,
+                timeout=SHUTDOWN_TIMEOUT_S,
+            )
+        except subprocess.TimeoutExpired:
+            print("shutdown: adb timed out on screen off")
+            return 0
+        print(f"shutdown: screen off (adb exit {proc.returncode})")
+        return 0
+    try:
+        proc = subprocess.run(
+            [ADB, "-d", *HARD_OFF],
+            capture_output=True,
+            text=True,
+            timeout=SHUTDOWN_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        # The link often drops as the phone cuts power. That still counts.
+        print("shutdown: adb timed out after reboot -p (phone may be powering off)")
+        return 0
+    print(f"shutdown: adb exit {proc.returncode}")
+    return 0
+
+
+def _remind_press_power() -> None:
+    """Desktop toast only. The phone is off, so this is for the person at the PC."""
+    if not os.path.exists("/usr/bin/notify-send"):
+        print("boot: press Power on the phone")
+        return
+    subprocess.run(
+        [
+            "/usr/bin/notify-send",
+            "--app-name=phonebox-power-sync",
+            "Phone is off",
+            "Press Power on the phone",
+        ],
+        timeout=5,
+        check=False,
+    )
+    print("boot: asked to press Power")
+
+
+def _wake_panel() -> None:
+    subprocess.run(
+        [ADB, "-d", "shell", "input", "keyevent", "KEYCODE_WAKEUP"],
+        capture_output=True,
+        text=True,
+        timeout=8,
+        check=False,
+    )
+    proc = subprocess.run(
+        [ADB, "-d", "shell", "am", "start", "-n", PANEL],
+        capture_output=True,
+        text=True,
+        timeout=8,
+        check=False,
+    )
+    print(f"boot: wake + {PANEL} (am exit {proc.returncode})")
+
+
+def cmd_boot(dry_run: bool) -> int:
+    if not os.path.exists(ADB):
+        print("boot: adb is not installed")
+        return 1
+    deadline = time.monotonic() + BOOT_TOTAL_S
+    reminded = False
+    started = time.monotonic()
+    while True:
+        state = usb_state()
+        if state == "device":
+            if dry_run:
+                print("dry-run: device=device")
+                print(f"dry-run: {ADB} -d shell input keyevent KEYCODE_WAKEUP")
+                print(f"dry-run: {ADB} -d shell am start -n {PANEL}")
+                print("dry-run: phone was not woken")
+                return 0
+            _wake_panel()
+            return 0
+        if dry_run:
+            print(f"dry-run: device={state}")
+            print(f"dry-run: would wait up to {BOOT_TOTAL_S}s, then notify-send and wake")
+            return 0
+        elapsed = time.monotonic() - started
+        if not reminded and elapsed >= BOOT_REMIND_AFTER_S:
+            reminded = True
+            _remind_press_power()
+        if time.monotonic() >= deadline:
+            print(f"boot: still no usb device after {BOOT_TOTAL_S}s")
+            return 0
+        time.sleep(BOOT_SLICE_S)
+
+
+def _agent_http() -> str:
+    if not os.path.exists("/usr/bin/curl"):
+        return "curl-missing"
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/curl", "-sS", "-m", "2", "-o", "/dev/null", "-w", "%{http_code}", AGENT],
+            capture_output=True,
+            text=True,
+            timeout=4,
+        )
+    except subprocess.TimeoutExpired:
+        return "timeout"
+    code = (proc.stdout or "").strip()
+    return code or "down"
+
+
+def _unit(name: str) -> str:
+    active = subprocess.run(
+        ["systemctl", "--user", "is-active", name],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    enabled = subprocess.run(
+        ["systemctl", "--user", "is-enabled", name],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return f"{(enabled.stdout or enabled.stderr).strip() or '?'} / {(active.stdout or active.stderr).strip() or '?'}"
+
+
+def _inhibitor_probe() -> str:
+    """Take a delay lock and drop it. Proves the shutdown hook can hold logind."""
+    try:
+        import dbus
+    except ImportError:
+        return "python3-dbus missing"
+    try:
+        bus = dbus.SystemBus()
+        obj = bus.get_object("org.freedesktop.login1", "/org/freedesktop/login1")
+        iface = dbus.Interface(obj, "org.freedesktop.login1.Manager")
+        unix_fd = iface.Inhibit(
+            "shutdown", "phonebox-power-sync", "status probe", "delay"
+        )
+        os.close(unix_fd.take())
+    except Exception as exc:  # noqa: BLE001 — status must not crash
+        return f"failed ({type(exc).__name__})"
+    return "ok (delay lock, max 5s)"
+
+
+def cmd_status() -> int:
+    print(f"phone: {usb_state()}")
+    print(f"agent: {_agent_http()}")
+    print(f"boot unit: {_unit('phonebox-power-sync-boot.service')}")
+    print(f"shutdown unit: {_unit('phonebox-power-sync-shutdown.service')}")
+    print(f"notify unit: {_unit('phonebox-notify-bridge.service')}")
+    print(f"shutdown inhibitor: {_inhibitor_probe()}")
+    print(f"shutdown command (not run): {ADB} -d {' '.join(SOFT_OFF)}")
+    return 0
+
+
+def cmd_watch() -> int:
+    """Block until the session ends. On real shutdown/reboot, turn the phone screen off.
+
+    ExecStop of a user service is the wrong hook here: it also runs on logout,
+    and on Fedora the user manager is often killed before ExecStop finishes
+    during poweroff. logind emits PrepareForShutdown while the session still
+    exists and waits up to InhibitDelayMaxUSec (5s) if we hold a delay lock.
+    Suspend uses PrepareForSleep and is ignored.
+    """
+    try:
+        from dbus.mainloop.glib import DBusGMainLoop
+        from gi.repository import GLib
+        import dbus
+    except ImportError:
+        print("watch: python3-dbus and pygobject are required", file=sys.stderr)
+        return 1
+
+    DBusGMainLoop(set_as_default=True)
+    bus = dbus.SystemBus()
+    obj = bus.get_object("org.freedesktop.login1", "/org/freedesktop/login1")
+    iface = dbus.Interface(obj, "org.freedesktop.login1.Manager")
+    try:
+        unix_fd = iface.Inhibit(
+            "shutdown",
+            "phonebox-power-sync",
+            "Turn the USB phone screen off",
+            "delay",
+        )
+        hold = unix_fd.take()
+    except Exception as exc:  # noqa: BLE001
+        print(f"watch: inhibit failed ({type(exc).__name__})", file=sys.stderr)
+        return 1
+
+    done = {"ran": False}
+
+    def on_prepare(start: object) -> None:
+        if not bool(start) or done["ran"]:
+            return
+        done["ran"] = True
+        print("watch: PrepareForShutdown, turning the phone screen off")
+        try:
+            cmd_shutdown(dry_run=False)
+        finally:
+            if hold is not None:
+                os.close(hold)
+
+    bus.add_signal_receiver(
+        on_prepare,
+        signal_name="PrepareForShutdown",
+        dbus_interface="org.freedesktop.login1.Manager",
+        path="/org/freedesktop/login1",
+    )
+    loop = GLib.MainLoop()
+    import signal
+
+    def stop(_signum, _frame) -> None:
+        loop.quit()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    print("watch: waiting for PrepareForShutdown")
+    try:
+        loop.run()
+    finally:
+        if not done["ran"]:
+            os.close(hold)
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    args = [a for a in argv if a not in {"--dry-run", "--hard"}]
+    dry = "--dry-run" in argv
+    hard = "--hard" in argv
+    if len(args) != 1 or args[0] not in {"shutdown", "boot", "status", "watch"}:
+        print(
+            "usage: phonebox-power-sync {shutdown [--hard]|boot|status|watch} [--dry-run]",
+            file=sys.stderr,
+        )
+        return 2
+    cmd = args[0]
+    if cmd == "shutdown":
+        return cmd_shutdown(dry, hard)
+    if cmd == "boot":
+        return cmd_boot(dry)
+    if cmd == "status":
+        return cmd_status()
+    if dry:
+        print("watch has no dry-run; use: phonebox-power-sync shutdown --dry-run", file=sys.stderr)
+        return 2
+    return cmd_watch()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

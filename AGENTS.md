@@ -21,6 +21,15 @@ the agent's local API and runs a few `adb -d` commands.
   plus all unit tests.
 - `data/`: the `.desktop` file and icon. `install.sh` / `uninstall.sh`: per-user install into
   and removal from `~/.local`.
+- `companion/`: optional helpers in Python and shell, outside the Rust app: `bin/phonebox-power-sync`
+  (phone screen off on PC shutdown, wake and open the panel after login), `bin/phonebox-notify-bridge`
+  (desktop notifications → agent), `share/notify-card.html` (the card page), `systemd/` (three user
+  units) and their own `install.sh` / `uninstall.sh`. The Rust architecture and code style rules
+  don't apply there, but the safety rules below do: `adb -d` only, HTTP to `127.0.0.1:8765` only,
+  no listening sockets, never read `config.json`, never log notification text. Check with
+  `python3 -m py_compile companion/bin/*`, `companion/bin/phonebox-notify-bridge --self-test` and
+  `bash -n companion/*.sh`. Never run `phonebox-power-sync shutdown` without `--dry-run`, or
+  `boot`, just to test it.
 
 ## Commands
 
@@ -29,8 +38,8 @@ cargo build
 cargo fmt --check             # must pass (rustfmt.toml: max_width = 120)
 cargo clippy -- -D warnings   # must pass
 cargo test                    # must pass
-./install.sh                  # only when the user asks
-./uninstall.sh                # only when the user asks
+./install.sh                  # only when the user asks (also companion/install.sh)
+./uninstall.sh                # only when the user asks (also companion/uninstall.sh)
 ```
 
 Build dependencies on Fedora are `gtk4-devel`, `libadwaita-devel` and
@@ -125,7 +134,8 @@ gtk-rs APIs change between versions: check docs.rs or the crate sources in
 
 When behavior, shortcuts, endpoints or external commands change, update in the same
 change: README (Features, Keyboard shortcuts table, channel table, Security notes, Code
-layout table), the `main.rs` module doc, and the Layout section above.
+layout table), the `main.rs` module doc, and the Layout section above. Changes in
+`companion/` update the README Companion services section.
 
 ## Git
 

@@ -1,0 +1,15 @@
+[Unit]
+Description=Wake the PhoneBox phone after login
+Documentation=https://github.com/Jinksen/phonebox-desk#companion-services
+After=graphical-session.target
+# Pulled in at login. After= waits until the session exists in the same boot transaction.
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=%h/.local/bin/phonebox-power-sync boot
+# boot waits up to 120s for USB; leave headroom so systemd does not kill it.
+TimeoutStartSec=150
+
+[Install]
+WantedBy=graphical-session.target default.target
