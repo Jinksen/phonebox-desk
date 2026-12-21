@@ -21,15 +21,13 @@ the agent's local API and runs a few `adb -d` commands.
   plus all unit tests.
 - `data/`: the `.desktop` file and icon. `install.sh` / `uninstall.sh`: per-user install into
   and removal from `~/.local` (flags `--autostart`, `--with-companion`).
-- `companion/`: optional helpers in Python and shell, outside the Rust app: `bin/phonebox-power-sync`
-  (phone screen off on PC shutdown, wake and open the panel after login), `bin/phonebox-notify-bridge`
-  (desktop notifications → agent), `share/notify-card.html` (the card page), `systemd/` (three user
+- `companion/`: optional helper outside the Rust app: `bin/phonebox-power-sync`
+  (phone screen off on PC shutdown, wake and open the panel after login), `systemd/` (two user
   units) and their own `install.sh` / `uninstall.sh`. The Rust architecture and code style rules
   don't apply there, but the safety rules below do: `adb -d` only, HTTP to `127.0.0.1:8765` only,
-  no listening sockets, never read `config.json`, never log notification text. Check with
-  `python3 -m py_compile companion/bin/*`, `companion/bin/phonebox-notify-bridge --self-test` and
-  `bash -n companion/*.sh`. Never run `phonebox-power-sync shutdown` without `--dry-run`, or
-  `boot`, just to test it.
+  no listening sockets, never read `config.json`. Check with
+  `python3 -m py_compile companion/bin/*` and `bash -n companion/*.sh`. Never run
+  `phonebox-power-sync shutdown` without `--dry-run`, or `boot`, just to test it.
 
 ## Commands
 

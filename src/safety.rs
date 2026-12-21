@@ -146,18 +146,28 @@ pub fn is_agent_uri(uri: &str) -> bool {
 
 /// Validates the log path reported by the agent (`logPath` in `/api/info`) before it is
 /// handed to the desktop's "open with default app". It must be absolute, contain no `..`,
-/// live under the user's home directory, end in `.log` and be a regular file (not a
-/// symlink). Anything else returns `None`, and the caller falls back to a fixed path.
+/// end in `.log` and be a regular file (not a symlink). The resolved path must stay under
+/// the user's home directory, so a symlinked parent cannot point outside it. Anything else
+/// returns `None`, and the caller falls back to a fixed path.
 pub fn safe_log_path(candidate: &str, home: &Path) -> Option<PathBuf> {
     let p = Path::new(candidate);
     if !p.is_absolute() || p.components().any(|c| matches!(c, Component::ParentDir)) {
         return None;
     }
-    if !p.starts_with(home) || p.extension().and_then(|e| e.to_str()) != Some("log") {
+    if p.extension().and_then(|e| e.to_str()) != Some("log") {
         return None;
     }
     let meta = std::fs::symlink_metadata(p).ok()?;
-    meta.file_type().is_file().then(|| p.to_path_buf())
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    // Resolve parents too: `/home/me/link/agent.log` must not open a file outside home.
+    let real = std::fs::canonicalize(p).ok()?;
+    let home = std::fs::canonicalize(home).ok()?;
+    if !real.starts_with(&home) || real.extension().and_then(|e| e.to_str()) != Some("log") {
+        return None;
+    }
+    Some(real)
 }
 
 // ------------------------------------------------------------------ phone (adb) output
@@ -486,12 +496,22 @@ mod tests {
         let link = dir.join("link.log");
         let _ = std::os::unix::fs::symlink(&other, &link);
 
-        assert_eq!(safe_log_path(log.to_str().unwrap(), &dir), Some(log.clone()));
+        let real = std::fs::canonicalize(&log).unwrap();
+        assert_eq!(safe_log_path(log.to_str().unwrap(), &dir), Some(real));
         assert!(safe_log_path(other.to_str().unwrap(), &dir).is_none());
         assert!(safe_log_path(link.to_str().unwrap(), &dir).is_none());
         assert!(safe_log_path("agent.log", &dir).is_none());
         assert!(safe_log_path(&format!("{}/../x.log", dir.display()), &dir).is_none());
         assert!(safe_log_path(log.to_str().unwrap(), Path::new("/nonexistent-home")).is_none());
+        // A directory symlink under home must not make an outside .log look local.
+        let outside = std::env::temp_dir().join(format!("pbd-test-out-{}", std::process::id()));
+        std::fs::create_dir_all(&outside).unwrap();
+        let escaped = outside.join("escaped.log");
+        std::fs::write(&escaped, "x").unwrap();
+        let hop = dir.join("hop");
+        std::os::unix::fs::symlink(&outside, &hop).unwrap();
+        assert!(safe_log_path(hop.join("escaped.log").to_str().unwrap(), &dir).is_none());
+        std::fs::remove_dir_all(&outside).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

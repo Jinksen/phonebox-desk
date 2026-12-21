@@ -217,7 +217,6 @@ def cmd_status() -> int:
     print(f"agent: {_agent_http()}")
     print(f"boot unit: {_unit('phonebox-power-sync-boot.service')}")
     print(f"shutdown unit: {_unit('phonebox-power-sync-shutdown.service')}")
-    print(f"notify unit: {_unit('phonebox-notify-bridge.service')}")
     print(f"shutdown inhibitor: {_inhibitor_probe()}")
     print(f"shutdown command (not run): {ADB} -d {' '.join(SOFT_OFF)}")
     return 0

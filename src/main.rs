@@ -15,8 +15,9 @@
 //! - **Banner:** shown when something is wrong (agent down, with a *Restart Agent* button;
 //!   phone unplugged, unauthorized or offline in `adb devices -l`; a USB or WebView problem
 //!   reported by the agent; PhoneBox app missing on the phone).
-//! - **WebView:** the agent's own settings UI, locked to `127.0.0.1:8765`. It is reloaded
-//!   once the agent answers again after being down or restarted.
+//! - **WebView:** the agent's own settings UI, locked to `127.0.0.1:8765`. Downloads from
+//!   that page are cancelled. It is reloaded once the agent answers again after being down
+//!   or restarted.
 //! - **Buttons, menu and shortcuts** (all app actions):
 //!   - reload the settings (Ctrl+R, F5),
 //!   - wake the phone (Ctrl+Shift+W), take a screenshot (Ctrl+Shift+S) or reboot it
@@ -279,6 +280,11 @@ fn build_ui(app: &adw::Application) {
         req.deny();
         true
     });
+    // The settings page does not download files. A process squatting on the agent port
+    // must not be able to write one through the WebView.
+    if let Some(session) = webkit::NetworkSession::default() {
+        session.connect_download_started(|_, download| download.cancel());
+    }
     web.load_uri(SETTINGS_URL);
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);

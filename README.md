@@ -2,6 +2,7 @@
 
 A small native GNOME app (Rust, GTK 4, libadwaita, WebKitGTK 6) for managing a
 [PhoneBox](https://github.com/ersinkoc/phonebox) desk panel from a Linux desktop.
+The current release is a Linux application for GNOME.
 
 PhoneBox turns an old Android phone into a desk panel and touch control deck. It has two
 parts: a desktop **agent** with a browser-based settings UI on `http://127.0.0.1:8765`,
@@ -116,30 +117,26 @@ Screenshots in `~/Pictures/PhoneBox` are kept.
 
 ## Companion services
 
-`companion/` holds two optional helper scripts and three systemd **user** units that make
+`companion/` holds one optional helper script and two systemd **user** units that make
 the panel follow the PC. They are independent of the GTK app: they work whether or not
-PhoneBox Desk is open, and the app works without them.
+PhoneBox Desk is open, and the app works without them. These units are Linux-only.
 
 | File | What it does |
 |---|---|
 | `bin/phonebox-power-sync` | `shutdown`: turns the phone screen off (`--hard`: powers the phone off with `reboot -p` instead). `boot`: waits up to 2 minutes for the USB phone, wakes it and opens the PhoneBox panel; if the phone doesn't show up within 15 s, a desktop notification asks you to press Power on the phone. `status`: shows the phone, agent and unit state without changing anything. `watch`: holds a logind shutdown delay lock and runs `shutdown` when the PC powers off or reboots (not on suspend or logout). `--dry-run` prints what `shutdown` / `boot` would do. |
-| `bin/phonebox-notify-bridge` | Watches desktop notifications on the session D-Bus (`org.freedesktop.Notifications.Notify`, as a monitor; it does not replace your notification server) and forwards each one to the agent: `POST /api/push/desk-notify` (card data), `POST /api/notify` (vibrate and wake) and `POST /api/goto/desk-notify` (show the card page). Volume, brightness and progress bars are skipped. `--ensure-page` adds or updates the full-screen "Notifications" page in the PhoneBox settings through the agent's settings API; run it once after installing. `--self-test` runs the offline parser tests. |
-| `share/notify-card.html` | The notification card shown on that page: an HTML widget with a StandBy-style glow, the app name, title, body, clock and the previous notification. |
 | `systemd/phonebox-power-sync-boot.service` | Runs `phonebox-power-sync boot` once after login |
 | `systemd/phonebox-power-sync-shutdown.service` | Runs `phonebox-power-sync watch` for the whole session |
-| `systemd/phonebox-notify-bridge.service` | Runs `phonebox-notify-bridge` for the whole graphical session |
 
 Install or remove them (per user, no root needed; the units are enabled and started):
 
 ```sh
 ./companion/install.sh      # or ./install.sh --with-companion
 ./companion/uninstall.sh    # or ./uninstall.sh --with-companion
-phonebox-notify-bridge --ensure-page   # once, to add the notification page
-phonebox-power-sync status             # check everything
+phonebox-power-sync status  # check everything
 ```
 
 The first install starts the boot unit right away, so it wakes the phone and opens the
-panel once. Reinstalling restarts the two long-running units but not the boot unit.
+panel once. Reinstalling restarts the shutdown unit but not the boot unit.
 
 **Why the screen is turned off instead of the phone.** The panel phone is a Samsung Galaxy
 J5. After a hard power-off (`reboot -p`) it does not power itself back on, and without
@@ -154,14 +151,7 @@ runs without any input.
 
 **Safety.** The same rules as for the app apply: phone commands use `adb -d` (the USB
 phone only, never a network device), HTTP goes only to `127.0.0.1:8765`, no script opens a
-listening socket, and nothing reads `~/.config/PhoneBox/config.json`. `--ensure-page`
-changes the PhoneBox configuration only through the agent's own settings API and never
-prints it.
-
-**Privacy.** The text of every desktop notification (except progress bars) is shown on the
-phone screen, which anyone at your desk can read. The bridge does not log notification text
-to the journal. Stop it with `systemctl --user disable --now phonebox-notify-bridge.service`
-if you don't want this.
+listening socket, and nothing reads `~/.config/PhoneBox/config.json`.
 
 **Requirements:** `python3`, `python3-dbus`, `python3-gobject`, `android-tools` (with
 `adb` at `/usr/bin/adb`), `curl` (for `status`) and `libnotify` (`notify-send`, for the
@@ -189,7 +179,7 @@ Code layout:
 | `data/` | The `.desktop` file and the app icon |
 | `install.sh` | Per-user install into `~/.local` (optional `--autostart`, `--with-companion`) |
 | `uninstall.sh` | Removes that install again (keeps screenshots) |
-| `companion/` | Optional Python helper scripts, the notification card and systemd user units, with their own `install.sh` / `uninstall.sh` (see [Companion services](#companion-services)) |
+| `companion/` | Optional power-sync script and systemd user units, with their own `install.sh` / `uninstall.sh` (see [Companion services](#companion-services)) |
 
 ## Security notes
 
@@ -198,10 +188,12 @@ Code layout:
 - While the agent is down, any local process can bind port 8765. Responses from the agent
   are therefore treated as untrusted:
   - response size and read time are capped, and parsing never panics;
-  - the reported log path is validated before it is opened;
+  - the reported log path is validated before it is opened, including a check that the
+    resolved path stays under the home directory;
   - the WebView only allows `http://127.0.0.1:8765` (the URI is parsed, not
     prefix-matched);
-  - browser permission requests (camera, microphone, location, notifications) are denied;
+  - browser permission requests (camera, microphone, location, notifications) are denied,
+    and downloads started by the page are cancelled;
   - external links open only when you click them.
 - `adb` and `systemctl` commands run with a timeout and their output is capped, so a
   hung or chatty command can't block or flood the app.
