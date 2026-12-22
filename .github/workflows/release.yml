@@ -46,6 +46,7 @@ jobs:
           cp target/release/phonebox-desk LICENSE README.md "dist/${name}/"
           cp data/cz.jinksen.PhoneBoxDesk.desktop data/cz.jinksen.PhoneBoxDesk.svg "dist/${name}/data/"
           cp -a companion/. "dist/${name}/companion/"
+          find "dist/${name}" -type d -name __pycache__ -prune -exec rm -rf {} +
           tar -C dist -czf "dist/${name}.tar.gz" "$name"
           (cd dist && sha256sum "${name}.tar.gz" > SHA256SUMS)
 
@@ -68,6 +69,8 @@ jobs:
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          # This job does not check out the repo, so gh cannot read the remote from git.
+          GH_REPO: ${{ github.repository }}
         run: |
           version="${GITHUB_REF_NAME#v}"
           python3 - "$version" <<'PY'
