@@ -121,7 +121,7 @@ gtk-rs APIs change between versions: check docs.rs or the crate sources in
 - Add no new crate, and no new feature on an existing one, without the user's approval.
   The HTTP client stays `std`-only.
 - When a `gtk` / `adw` / `glib` version feature (`v4_18`, `v1_5`, …) is raised, update its
-  comment in `Cargo.toml` (which API needs it) and the README Requirements section.
+  comment in `Cargo.toml` (which API needs it).
 
 ## Tests
 
@@ -136,11 +136,13 @@ gtk-rs APIs change between versions: check docs.rs or the crate sources in
 
 ## Docs
 
-When behavior, shortcuts, endpoints or external commands change, update in the same
-change: README (Features, Keyboard shortcuts table, channel table, Security notes, Code
-layout table), the `main.rs` module doc, and the Layout section above. Changes in
-`companion/` update the README Companion services section. Changes to CI or releases
-update the README Development section and the workflow files together.
+The README stays short: what the app does, shortcuts, install, companion services,
+the security rule, and the acknowledgement. When behavior, shortcuts or external
+commands change, update the README, the `main.rs` module doc, and the Layout section
+above. Architecture, the channel details and the code layout belong in this file, not
+in the README. Changes in `companion/` update the README Companion services section.
+Changes to CI or releases update the workflow files and, if the install path changes,
+the README install section.
 
 ## Git
 
