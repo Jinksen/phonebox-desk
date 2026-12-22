@@ -1,0 +1,87 @@
+# Linux CI for the GNOME app. Fedora is the development distribution, and a binary
+# built there is the one attached to releases. Actions are pinned to commit SHAs.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:45
+    steps:
+      - name: Install build dependencies
+        run: dnf install -y gcc gtk4-devel libadwaita-devel webkitgtk6.0-devel pkgconf-pkg-config git python3 findutils tar gzip curl ca-certificates
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, toolchain selected below
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Check library versions
+        run: |
+          python3 - <<'PY'
+          import subprocess
+
+          def version(pkg):
+              text = subprocess.check_output(["pkg-config", "--modversion", pkg], text=True).strip()
+              parts = []
+              for item in text.split("."):
+                  digits = "".join(ch for ch in item if ch.isdigit())
+                  if not digits:
+                      break
+                  parts.append(int(digits))
+              return tuple(parts), text
+
+          gtk, gtk_text = version("gtk4")
+          adw, adw_text = version("libadwaita-1")
+          webkit, webkit_text = version("webkitgtk-6.0")
+          print(f"gtk4 {gtk_text}")
+          print(f"libadwaita-1 {adw_text}")
+          print(f"webkitgtk-6.0 {webkit_text}")
+          if gtk < (4, 18):
+              raise SystemExit(f"gtk4 {gtk_text} is older than 4.18")
+          if adw < (1, 5):
+              raise SystemExit(f"libadwaita-1 {adw_text} is older than 1.5")
+          PY
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test
+
+      - name: Release build
+        run: |
+          cargo build --release
+          test -x target/release/phonebox-desk
+
+      - name: Companion and installer syntax
+        run: |
+          python3 -m py_compile companion/bin/phonebox-power-sync
+          bash -n companion/install.sh companion/uninstall.sh install.sh uninstall.sh
+
+      - name: Keep the release binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phonebox-desk-linux-x86_64
+          path: target/release/phonebox-desk
+          if-no-files-found: error

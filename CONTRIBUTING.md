@@ -27,6 +27,9 @@ bash -n companion/*.sh install.sh uninstall.sh
 Tests must stay offline. Do not run `phonebox-power-sync shutdown` without `--dry-run`,
 and do not run `boot`, just to try a change.
 
+GitHub Actions repeats these checks on Fedora 45 for every pull request. A pull request
+should be green there before it is merged.
+
 ## Pull requests
 
 Keep a change focused. Update the README in the same change when behavior, shortcuts,

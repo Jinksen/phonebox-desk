@@ -8,6 +8,8 @@ PhoneBox agent running as a user service, and an old Android phone on a USB cabl
 published in case the same shape of setup is useful to someone else. It is not a product,
 not a supported distribution, and not part of PhoneBox.
 
+[![CI](https://github.com/Jinksen/phonebox-desk/actions/workflows/ci.yml/badge.svg)](https://github.com/Jinksen/phonebox-desk/actions/workflows/ci.yml)
+
 > **Not affiliated with PhoneBox.** This is an independent companion app. It does not
 > include any PhoneBox code. See [Acknowledgements](#acknowledgements).
 
@@ -158,6 +160,10 @@ To uninstall:
 
 Screenshots in `~/Pictures/PhoneBox` are kept.
 
+Tagged releases also attach a Fedora 45 x86_64 tarball with the `phonebox-desk` binary.
+That binary needs GTK 4, libadwaita and WebKitGTK 6.0 at runtime. On any other
+distribution, build from source with `./install.sh`.
+
 ## Companion services
 
 `companion/` holds one optional helper script and two systemd **user** units that make
@@ -215,6 +221,10 @@ cargo test
 
 Tests run offline: no agent, no `adb`, no phone, and no display.
 
+GitHub Actions runs the same checks on every push to `main` and on every pull request,
+inside Fedora 45: format, Clippy, tests, a release build, and the companion script syntax
+checks. The workflow also keeps the release binary as a build artifact.
+
 Code layout:
 
 | File | What it does |
@@ -225,6 +235,7 @@ Code layout:
 | `install.sh` | Per-user install into `~/.local` (optional `--autostart`, `--with-companion`) |
 | `uninstall.sh` | Removes that install again (keeps screenshots) |
 | `companion/` | Optional power-sync script and systemd user units, with their own `install.sh` / `uninstall.sh` (see [Companion services](#companion-services)) |
+| `.github/workflows/` | CI on Fedora 45, and the tag workflow that attaches the Linux binary to a GitHub release |
 
 `AGENTS.md` is the working notes for coding agents in this repository: architecture,
 style, and the safety rules that must not be crossed. [CONTRIBUTING.md](CONTRIBUTING.md)

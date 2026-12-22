@@ -28,6 +28,9 @@ the agent's local API and runs a few `adb -d` commands.
   no listening sockets, never read `config.json`. Check with
   `python3 -m py_compile companion/bin/*` and `bash -n companion/*.sh`. Never run
   `phonebox-power-sync shutdown` without `--dry-run`, or `boot`, just to test it.
+- `.github/workflows/`: `ci.yml` builds and tests on Fedora 45 for pushes to `main` and
+  pull requests. `release.yml` rebuilds a `v*` tag and attaches the Linux tarball to the
+  GitHub release.
 
 ## Commands
 
@@ -39,6 +42,9 @@ cargo test                    # must pass
 ./install.sh                  # only when the user asks (also companion/install.sh)
 ./uninstall.sh                # only when the user asks (also companion/uninstall.sh)
 ```
+
+CI runs those cargo checks, `cargo clippy --all-targets -- -D warnings`, a release build,
+and the companion syntax checks in a Fedora 45 container.
 
 Build dependencies on Fedora are `gtk4-devel`, `libadwaita-devel` and
 `webkitgtk6.0-devel`. Check with `pkg-config --modversion gtk4 libadwaita-1 webkitgtk-6.0`.
@@ -133,7 +139,8 @@ gtk-rs APIs change between versions: check docs.rs or the crate sources in
 When behavior, shortcuts, endpoints or external commands change, update in the same
 change: README (Features, Keyboard shortcuts table, channel table, Security notes, Code
 layout table), the `main.rs` module doc, and the Layout section above. Changes in
-`companion/` update the README Companion services section.
+`companion/` update the README Companion services section. Changes to CI or releases
+update the README Development section and the workflow files together.
 
 ## Git
 
