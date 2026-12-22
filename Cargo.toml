@@ -2,7 +2,7 @@
 name = "phonebox-desk"
 version = "0.1.0"
 edition = "2024"
-description = "Native GNOME app for managing a PhoneBox desk panel (agent + phone over USB)"
+description = "Personal GNOME companion for a USB-only PhoneBox desk panel"
 license = "MIT"
 readme = "README.md"
 keywords = ["phonebox", "gtk4", "libadwaita", "adb", "gnome"]

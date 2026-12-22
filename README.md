@@ -2,15 +2,45 @@
 
 A small native GNOME app (Rust, GTK 4, libadwaita, WebKitGTK 6) for managing a
 [PhoneBox](https://github.com/ersinkoc/phonebox) desk panel from a Linux desktop.
-The current release is a Linux application for GNOME.
 
-PhoneBox turns an old Android phone into a desk panel and touch control deck. It has two
-parts: a desktop **agent** with a browser-based settings UI on `http://127.0.0.1:8765`,
-and an **Android app** that shows the panel. PhoneBox Desk puts the agent's settings UI in
-a native window and adds a few phone controls that work over USB (`adb`).
+This is an **individual build**. One person wrote it for one desk: Fedora with GNOME, a
+PhoneBox agent running as a user service, and an old Android phone on a USB cable. It is
+published in case the same shape of setup is useful to someone else. It is not a product,
+not a supported distribution, and not part of PhoneBox.
 
-> **Not affiliated with PhoneBox.** This is an independent companion app built for
-> PhoneBox. It does not include any PhoneBox code. See [Acknowledgements](#acknowledgements).
+> **Not affiliated with PhoneBox.** This is an independent companion app. It does not
+> include any PhoneBox code. See [Acknowledgements](#acknowledgements).
+
+## Why this exists
+
+An old phone still has a good screen, a battery, and a place on the desk. PhoneBox is what
+turns that leftover hardware into a quiet instrument: a clock, a control deck, a status
+surface that is not another browser tab fighting for attention. The agent already serves a
+careful local settings page. What was missing, on this desk, was a native window around
+that page, and a handful of USB actions that should never require opening a terminal.
+
+The phone that sits here has not had a security update in years. That single fact decided
+the rest of the design. The panel talks over USB. The agent stays on `127.0.0.1`. Wi-Fi on
+the phone is not part of the plan. A companion that "just works over the network" would
+have been convenient, and it would have been the wrong convenience.
+
+So PhoneBox Desk is deliberately small. It embeds the agent's own UI, locked to the
+loopback address. It shows whether the agent is alive and whether the USB phone is actually
+authorized. It can wake the screen, take a screenshot, reboot after a confirmation, and
+step through panel pages. It can restart the user service when the agent goes quiet. It
+does not listen on the network, does not read the PhoneBox configuration file, and does
+not pretend to be a second settings app.
+
+The optional companion services exist for the same personal reason. When the PC shuts
+down, the panel should go dark with it. When the session comes back, the panel should wake
+and open again. On this Galaxy J5 a hard power-off does not come back by itself, so the
+tested path is a soft off: the screen sleeps, the phone stays on, and login brings the
+panel back. That is a desk habit, written down as two systemd user units.
+
+This repository is that habit, made into a GNOME app. If you run PhoneBox on Linux and
+want the same USB-only, loopback-only companion, you are welcome to use it. Expect the
+assumptions of the desk it was built for: systemd, `adb`, and a phone that stays on the
+cable.
 
 ## Features
 
@@ -71,6 +101,19 @@ endpoint is missing, the related feature hides itself or shows an error toast.
 
 Phone commands always run with `adb -d`, so they only reach the single phone attached over USB
 and never a network adb device or an emulator.
+
+Desktop notifications are not forwarded to the panel. The phone is a shared surface on
+the desk; notification text does not belong on it.
+
+## What this is not
+
+- Not an official PhoneBox app, and not a substitute for installing PhoneBox itself.
+- Not a Windows or macOS application. The current release is Linux with GNOME.
+- Not a network client. There is no remote access, no port forward, and no support for
+  wireless adb.
+- Not a PhoneBox installer, updater, or configuration editor. Panel layout and PhoneBox
+  settings stay in the agent's own UI.
+- Not a general Android manager. The USB actions exist for one desk panel.
 
 ## Requirements
 
@@ -170,6 +213,8 @@ cargo clippy -- -D warnings
 cargo test
 ```
 
+Tests run offline: no agent, no `adb`, no phone, and no display.
+
 Code layout:
 
 | File | What it does |
@@ -180,6 +225,10 @@ Code layout:
 | `install.sh` | Per-user install into `~/.local` (optional `--autostart`, `--with-companion`) |
 | `uninstall.sh` | Removes that install again (keeps screenshots) |
 | `companion/` | Optional power-sync script and systemd user units, with their own `install.sh` / `uninstall.sh` (see [Companion services](#companion-services)) |
+
+`AGENTS.md` is the working notes for coding agents in this repository: architecture,
+style, and the safety rules that must not be crossed. [CONTRIBUTING.md](CONTRIBUTING.md)
+says how to propose a change.
 
 ## Security notes
 
@@ -199,6 +248,10 @@ Code layout:
   hung or chatty command can't block or flood the app.
 - The WebView shows whatever is listening on port 8765. That can't be fully solved on the
   client side without authentication in the agent itself.
+- The phone used with this app may be long past its last Android security update. Keep it
+  on USB, leave its radios off, and do not publish the agent's port.
+
+See [SECURITY.md](SECURITY.md) for how to report a problem.
 
 ## Acknowledgements
 

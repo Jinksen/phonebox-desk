@@ -9,6 +9,7 @@
 # AI tool settings (personal permissions, MCP configs that may hold secrets)
 /.claude/
 /.cursor/
+/.grok/
 CLAUDE.local.md
 
 # OS clutter

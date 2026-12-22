@@ -140,7 +140,7 @@ layout table), the `main.rs` module doc, and the Layout section above. Changes i
 - Small focused commits; imperative English subject ≤ 72 chars (`Add battery temperature
   warning`).
 - Run the four checks from Commands before every commit.
-- Commit only source files: never `target/`, `.idea/`, `.claude/` or `.cursor/`.
+- Commit only source files: never `target/`, `.idea/`, `.claude/`, `.cursor/` or `.grok/`.
 
 ## Definition of done
 
